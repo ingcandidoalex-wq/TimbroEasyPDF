@@ -403,13 +403,19 @@ PayPal</b> (a sostegno dei costi) e incolla la <b>password di sblocco</b> che ri
 quel computer).</p>
 <p><b>Selezionare e copiare il testo</b>: senza strumenti attivi, trascina il mouse sul testo della
 pagina (o fai doppio clic su una parola) per evidenziarlo, poi <b>Ctrl+C</b> per copiarlo negli
-appunti.</p>"""),
+appunti.</p>
+<p><b>Aprire i collegamenti</b>: se un testo rimanda a un indirizzo web o a un'altra pagina, passandoci
+sopra il puntatore diventa una manina; con <b>Ctrl+clic</b> il collegamento si apre (gli indirizzi web
+nel browser, dopo una conferma; i rimandi interni saltano alla pagina).</p>"""),
     ("La finestra del testo", "dialogo_testo", 75, """
 <p>Scrivi il testo (Invio va a capo, Ctrl+Invio conferma), scegli font, dimensione e colore: il testo
 nel riquadro prende subito il font e il colore scelti e, mentre scrivi, compare anche sulla pagina, nel
 punto e nella misura in cui verrà scritto. Con i pulsanti <b>G</b>, <b>C</b> e <b>S</b> lo rendi
 grassetto, corsivo o sottolineato. La finestra si sposta da sola per non coprirlo.
-L'ultimo stile usato viene ricordato.</p>"""),
+L'ultimo stile usato viene ricordato.</p>
+<p>Nel campo <b>Collegamento (URL)</b> puoi legare il testo a un indirizzo (per esempio
+<i>www.sito.it</i> oppure <i>nome@posta.it</i>): diventa un vero collegamento, che si apre con
+<b>Ctrl+clic</b> e resta anche salvando il PDF o esportandolo in Word.</p>"""),
     ("Vista d'insieme di tutti i PDF", "vista_insieme", 100, """
 <p><b>Vista d'insieme</b> (F4) mostra al posto della pagina le miniature di tutti i PDF aperti, una
 colonna per documento (1). Trascina le pagine da una colonna all'altra per copiarle, nella stessa

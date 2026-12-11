@@ -33,7 +33,7 @@ import pymupdf
 APP_NAME = "TimbroEasyPDF"
 OLD_APP_NAMES = ("TimbroPDF",)   # nomi precedenti: impostazioni e timbri passano alla cartella nuova
 APP_MUTEX = f"{APP_NAME}_in_esecuzione"   # lo cerca l'installatore per sapere se il programma è aperto
-APP_VERSION = "2.9"
+APP_VERSION = "2.10"
 CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STAMPS_DIR = CONFIG_DIR / "timbri"           # una cartella per ogni timbro salvato
@@ -1663,6 +1663,10 @@ TEXT_KEY = "TimbroPDFTesto"
 # Ogni tratto di disegno a mano libera è anch'esso uno stream a sé: i suoi punti (coordinate PDF vere)
 # stanno nella chiave DRAW_KEY, così la gomma può ritrovarlo ed eliminarlo tutto intero.
 DRAW_KEY = "TimbroPDFDisegno"
+# Una casella di testo può essere collegata a un indirizzo (params["link"]): al salvataggio diventa un vero
+# link PDF (annotazione) sopra il suo riquadro, così è cliccabile in TimbroEasyPDF, in Acrobat/Edge e resta
+# nell'esportazione in Word. I link che creiamo noi sono marcati con la chiave LINK_KEY, per ritrovarli e rifarli.
+LINK_KEY = "TimbroPDFLink"
 TEXT_COLORS = {"Nero": "#000000", "Blu": "#1f3a93", "Rosso": "#b3261e"}
 LINE_HEIGHT = 1.2      # distanza tra le righe, in multipli della dimensione del font
 TEXT_SHIFT = re.compile(rb"^q 1 0 0 1 (\S+) (\S+) cm\n(.*)\nQ\n$", re.S)
@@ -1670,6 +1674,18 @@ FONT_ALIASES = {"helvetica": "arial", "arialmt": "arial", "times": "timesnewroma
                 "courier": "couriernew"}
 PlacedText = namedtuple("PlacedText", "index params rect")   # rect: pagina come la si vede
 TextLine = namedtuple("TextLine", "rect text font size color flags origin rotate")
+
+
+def normalize_url(s):
+    """Indirizzo ripulito e con lo schema davanti (https:// o mailto:); stringa vuota se non c'è nulla."""
+    s = (s or "").strip()
+    if not s:
+        return ""
+    if re.match(r"(?i)^(https?|ftp|mailto):", s):
+        return s
+    if "@" in s and "/" not in s and " " not in s:   # sembra un'email
+        return "mailto:" + s
+    return "https://" + s
 
 
 def text_font(fontfile):
@@ -1796,6 +1812,34 @@ def placed_texts(page):
 def placed_objects(page):
     """Timbri e caselle di testo di TimbroPDF, nell'ordine in cui sono disegnati."""
     return sorted(placed_stamps(page) + placed_texts(page), key=lambda o: o.index)
+
+
+def our_link(doc, lk):
+    """True se il link `lk` (da get_links) è uno di quelli creati da TimbroEasyPDF (marcato LINK_KEY)."""
+    return bool(lk.get("xref")) and doc.xref_get_key(lk["xref"], LINK_KEY)[1] == "true"
+
+
+def materialize_links(doc):
+    """Crea sulle pagine i veri link PDF delle caselle di testo collegate (params["link"]).
+
+    Rifà da zero solo i link nostri (marcati LINK_KEY), lasciando intatti quelli già presenti nel PDF.
+    Da chiamare su un documento in uscita (salvataggio, Word, estrazione) prima di scriverlo.
+    """
+    for i in range(len(doc)):
+        page = doc[i]
+        voluti = [t for t in placed_texts(page) if normalize_url(t.params.get("link"))]
+        nostri = [lk for lk in page.get_links() if our_link(doc, lk)]
+        if not voluti and not nostri:
+            continue                                  # pagina senza link nostri: niente da fare
+        for lk in nostri:                             # via i nostri vecchi, si rifanno dai parametri attuali
+            page.delete_link(lk)
+        prima = {a[0] for a in page.annot_xrefs()}    # xref delle annotazioni già presenti (link esterni compresi)
+        for t in voluti:
+            page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(t.params["rect"]),
+                              "uri": normalize_url(t.params.get("link"))})
+        for xref, tipo, _id in page.annot_xrefs():    # marca solo i link appena inseriti (xref nuovo)
+            if tipo == pymupdf.PDF_ANNOT_LINK and xref not in prima:
+                doc.xref_set_key(xref, LINK_KEY, "true")
 
 
 def insert_stroke(page, points, color, width, opacity=1.0):
@@ -2465,6 +2509,14 @@ class TextDialog:
         ttk.Button(row, text="Altro colore…", command=self._pick_color).pack(side=tk.LEFT, padx=(10, 6))
         self.swatch = tk.Label(row, width=3, bg=self.color, relief=tk.SOLID, bd=1)
         self.swatch.pack(side=tk.LEFT)
+        row = ttk.Frame(body)
+        row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(row, text="Collegamento (URL):").pack(side=tk.LEFT)
+        self.link_var = tk.StringVar(value=params.get("link", "") or "")
+        ttk.Entry(row, textvariable=self.link_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 0))
+        ttk.Label(body, text="Facoltativo: il testo diventa un collegamento cliccabile (es. www.sito.it oppure "
+                  "nome@posta.it); si apre con Ctrl+clic e resta anche nell'esportazione in Word.",
+                  foreground="#777", wraplength=round(540 * s)).pack(anchor="w", pady=(2, 0))
         self.whiteout_var = tk.BooleanVar(value=bool(whiteout))
         if whiteout is not None:
             ttk.Checkbutton(body, variable=self.whiteout_var,
@@ -2578,7 +2630,8 @@ class TextDialog:
             messagebox.showinfo(APP_NAME, "Dimensione non valida (da 4 a 400 punti).", parent=self.top)
             return
         self.result = {"text": text, "font": self.font_var.get(), "size": size, "color": self.color,
-                       "underline": self.underline_var.get(), "whiteout": self.whiteout_var.get()}
+                       "underline": self.underline_var.get(), "whiteout": self.whiteout_var.get(),
+                       "link": normalize_url(self.link_var.get())}
         self.top.destroy()
 
 
@@ -4682,6 +4735,7 @@ class App:
         self._syncing = False
         self._last_flip = 0.0
         self._mouse = None
+        self._hover_link_key = None    # ultimo collegamento mostrato in basso, per non riscriverlo a ogni pixel
         self._ghost_photo = None
         self._preview_photo = None
         self._gallery_photos = {}
@@ -4694,6 +4748,7 @@ class App:
         self._drag = None              # trascinamento di un timbro o di una casella
         self._page_lines = None        # righe di testo della pagina mostrata (modifica testo)
         self._page_words = None        # parole della pagina mostrata (selezione e copia)
+        self._link_cache = {}          # link cliccabili per pagina (coordinate viste), ripuliti a ogni rendering
         self._text_sel = None          # selezione di testo in corso (trascinamento)
         self._clip_text = ""           # ultimo testo selezionato, da copiare con Ctrl+C
         self._area = None              # rettangolo del bianchetto in corso
@@ -6437,6 +6492,7 @@ class App:
                 self.doc.subset_fonts()   # dei font di sistema usati si tengono solo i caratteri scritti
             except Exception:
                 pass
+        materialize_links(self.doc)       # le caselle collegate diventano veri link PDF nel file salvato
         data = self.doc.tobytes(garbage=3, deflate=True)
         if not self._write_file(path, data):
             return False
@@ -6499,6 +6555,7 @@ class App:
         out = pymupdf.open()
         for i in pages:
             out.insert_pdf(self.doc, from_page=i, to_page=i)
+        materialize_links(out)            # le caselle collegate diventano veri link anche nelle pagine estratte
         if self._write_file(path, out.tobytes(garbage=3, deflate=True)):
             self._remember_dir("save", Path(path).parent)
             self.status(f"Estratte {len(pages)} pagine in {path}")
@@ -6561,6 +6618,7 @@ class App:
                         out.subset_fonts()
                     except Exception:
                         pass
+                materialize_links(out)    # le caselle collegate diventano veri link anche nei file divisi
                 if not self._write_file(str(path), out.tobytes(garbage=3, deflate=True)):
                     return
         finally:
@@ -7137,6 +7195,7 @@ class App:
         self.page_photo = None
         self.page_stamps = []
         self._page_lines = self._page_words = None
+        self._link_cache = {}
         n = len(self.doc)
         z = self.cur_zoom = self._continuous_zoom()
         if self.page_zoom != z:                       # zoom cambiato: i raster non valgono più
@@ -7276,6 +7335,7 @@ class App:
         self.page_photo = None
         self.page_stamps = []
         self._page_lines = self._page_words = None
+        self._link_cache = {}
         if not self.doc:
             text = ("Documento vuoto.\nTrascina qui le pagine dalle miniature di un'altra scheda,\n"
                     "oppure usa «Aggiungi…»." if self.doc is not None else
@@ -7395,6 +7455,11 @@ class App:
 
     def _on_press(self, event):
         self.view.focus_set()
+        if self.doc and (getattr(event, "state", 0) & 0x0004):   # Ctrl+clic: apri il collegamento sotto il mouse
+            hit = self._link_hit(event.x, event.y)
+            if hit:
+                self._open_link(hit[1])
+                return
         if self._continuous_active():
             self.view.scan_mark(event.x, event.y)       # continuo in sola lettura: solo pan
             self.view.configure(cursor="fleur")
@@ -7550,7 +7615,14 @@ class App:
 
     def _on_motion(self, event):
         self._mouse = (event.x, event.y)
-        if self._continuous_active():
+        if self._continuous_active():                 # continuo in sola lettura: solo la manina sui collegamenti
+            if self.doc and not self._building_continuous and not self._drag:
+                link = self._link_hit(event.x, event.y)
+                self.view.configure(cursor="hand2" if link else "arrow")
+                if link:
+                    self._link_status(link[1])
+                else:
+                    self._hover_link_key = None
             return
         if self.tool == "stamp":
             self._redraw_ghost()
@@ -7563,9 +7635,14 @@ class App:
             self.view.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#888", dash=(2, 2), tags="brush")
         elif self.tool is None and self.doc and not self._drag:
             hit = self._stamp_at(event.x, event.y)
-            cursor = "fleur" if hit else ("xterm" if self._word_at(event.x, event.y) else "arrow")
+            link = None if hit else self._link_hit(event.x, event.y)
+            cursor = "fleur" if hit else "hand2" if link else "xterm" if self._word_at(event.x, event.y) else "arrow"
             self.view.configure(cursor=cursor)
             self._draw_stamp_marks(hover=hit)
+            if link:
+                self._link_status(link[1])
+            else:
+                self._hover_link_key = None
 
     def _on_leave(self, _event):
         self._mouse = None
@@ -7958,6 +8035,83 @@ class App:
         return min(range(len(words)), key=lambda i: abs((pymupdf.Rect(words[i][:4])).tl.y + 6 - p.y) * 2
                    + abs((words[i][0] + words[i][2]) / 2 - p.x))
 
+    # --------------------------------- collegamenti (link) cliccabili
+    def _links_on(self, i):
+        """Link cliccabili della pagina i, in coordinate viste: lista di dict (rect vista, tipo, uri, pagina).
+
+        Unisce i link già presenti nel PDF (get_links, con «from» già nel sistema della vista) e quelli delle
+        caselle di testo collegate (params["link"], il cui riquadro PlacedText.rect è anch'esso nella vista).
+        """
+        cached = self._link_cache.get(i)
+        if cached is not None:
+            return cached
+        page = self.doc[i]
+        doc = page.parent
+        out = []
+        for lk in page.get_links():
+            if our_link(doc, lk):
+                continue                          # i nostri: li prendiamo dai parametri (posizione sempre giusta)
+            out.append({"rect": lk["from"], "kind": lk["kind"], "uri": lk.get("uri"), "page": lk.get("page")})
+        for t in placed_texts(page):
+            url = normalize_url(t.params.get("link"))
+            if url:
+                out.append({"rect": t.rect, "kind": pymupdf.LINK_URI, "uri": url, "page": None})
+        self._link_cache[i] = out
+        return out
+
+    def _link_hit(self, x, y):
+        """(indice pagina, link) sotto il punto della vista, o None. Vale in pagina singola e continua."""
+        if not self.doc:
+            return None
+        if self._continuous_active():
+            if not self.page_layout:
+                return None
+            cy = self.view.canvasy(y)
+            i = self._page_at_y(cy)
+            if i is None or i >= len(self.page_layout):
+                return None
+            ox, oy, _w, _h = self.page_layout[i]
+            pr = self.doc[i].rect
+            p = pymupdf.Point((self.view.canvasx(x) - ox) / self.cur_zoom + pr.x0, (cy - oy) / self.cur_zoom + pr.y0)
+        else:
+            i = self.current
+            p = pymupdf.Point(self._view_to_page(x, y))
+        link = next((a for a in reversed(self._links_on(i)) if pymupdf.Rect(a["rect"]).contains(p)), None)
+        return (i, link) if link else None
+
+    def _link_status(self, info):
+        """Mostra in basso dove porta il collegamento sotto il mouse (una sola volta per collegamento)."""
+        key = (info["kind"], info.get("uri"), info.get("page"))
+        if key == self._hover_link_key:
+            return
+        self._hover_link_key = key
+        if info["kind"] == pymupdf.LINK_GOTO and info.get("page") is not None:
+            self.status(f"Collegamento a pagina {info['page'] + 1} — Ctrl+clic per aprire.")
+        elif info.get("uri"):
+            self.status(f"Collegamento: {info['uri']} — Ctrl+clic per aprire.")
+
+    def _open_link(self, info):
+        """Apre il collegamento: salto a una pagina interna, oppure indirizzo web/email (con conferma)."""
+        kind, uri = info["kind"], info.get("uri")
+        if kind == pymupdf.LINK_GOTO and info.get("page") is not None:
+            self.go_to(info["page"])
+            self.status(f"Collegamento: vai a pagina {info['page'] + 1}.")
+            return
+        if kind == pymupdf.LINK_URI and uri:
+            if not re.match(r"(?i)^(https?|mailto|ftp):", uri):
+                messagebox.showinfo(APP_NAME, f"Questo collegamento non viene aperto per sicurezza:\n\n{uri}",
+                                    parent=self.root)
+                return
+            posta = uri.lower().startswith("mailto:")
+            domanda = ("Vuoi scrivere un nuovo messaggio di posta a:" if posta else
+                       "Vuoi aprire questo collegamento nel browser?") + f"\n\n{uri}"
+            if messagebox.askyesno(APP_NAME, domanda, parent=self.root):
+                import webbrowser
+                webbrowser.open(uri)
+                self.status(f"Collegamento aperto: {uri}")
+            return
+        self.status("Questo tipo di collegamento non è supportato.")
+
     def _clear_text_selection(self):
         self._text_sel = None
         self._clip_text = ""
@@ -8095,7 +8249,7 @@ class App:
         else:
             erase(page, [text_band(line)])
         params = {k: r[k] for k in ("text", "font", "size", "color")}
-        params.update(origin=list(line.origin), rotate=line.rotate)
+        params.update(origin=list(line.origin), rotate=line.rotate, link=r.get("link", ""))
         # la riga corretta resta dove stava il testo originale: sotto i timbri in primo piano
         place_with_content(page, self._write_text(page, params))
         self._doc_changed(pages=[self.current])
@@ -8110,6 +8264,7 @@ class App:
         self._snapshot()
         params = dict(box.params, **{k: r[k] for k in ("text", "font", "size", "color")})
         params["underline"] = r.get("underline", params.get("underline", False))
+        params["link"] = r.get("link", "")
         self._write_text(self.doc[self.current], params, replace=box)
         self._doc_changed(pages=[self.current])
         self.status("Casella di testo modificata. (Ctrl+Z per annullare)")
@@ -8135,7 +8290,8 @@ class App:
         style = {k: r[k] for k in ("font", "size", "color")}
         self.cfg["text_style"] = style
         self._snapshot()
-        self._write_text(page, place(dict(style, text=r["text"], underline=r.get("underline", False))))
+        self._write_text(page, place(dict(style, text=r["text"], underline=r.get("underline", False),
+                                          link=r.get("link", ""))))
         self._doc_changed(pages=[self.current])
         self.status("Testo aggiunto: trascinalo per spostarlo, doppio clic per correggerlo. (Ctrl+Z per annullare)")
 
@@ -8474,7 +8630,10 @@ class App:
         # Word non accetta percorsi oltre 255 caratteri: si lavora in una cartella temporanea
         work = Path(tempfile.mkdtemp(prefix="tpw"))
         pdf, docx = work / "documento.pdf", work / "documento.docx"
-        pdf.write_bytes(self.doc.tobytes(garbage=3, deflate=True))
+        # su una copia, così le caselle collegate diventano link anche in Word senza toccare il documento aperto
+        out = pymupdf.open("pdf", self.doc.tobytes(garbage=3, deflate=True))
+        materialize_links(out)
+        pdf.write_bytes(out.tobytes(garbage=3, deflate=True))
         progress = ProgressWindow(self.root, "Esporta in Word", can_cancel=False)
         progress.update(0, "Conversione con Microsoft Word in corso…")
         result = {}
