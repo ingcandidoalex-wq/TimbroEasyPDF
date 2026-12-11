@@ -33,7 +33,7 @@ import pymupdf
 APP_NAME = "TimbroEasyPDF"
 OLD_APP_NAMES = ("TimbroPDF",)   # nomi precedenti: impostazioni e timbri passano alla cartella nuova
 APP_MUTEX = f"{APP_NAME}_in_esecuzione"   # lo cerca l'installatore per sapere se il programma è aperto
-APP_VERSION = "2.10"
+APP_VERSION = "2.11"
 CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STAMPS_DIR = CONFIG_DIR / "timbri"           # una cartella per ogni timbro salvato
@@ -3104,7 +3104,7 @@ class ToolBar(ttk.Frame):
         outer = ttk.Frame(self)
         buttons = ttk.Frame(outer)
         buttons.pack(side=tk.TOP)
-        ttk.Label(outer, text=title, style="GroupTitle.TLabel", anchor="center").pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(outer, text=title.upper(), style="GroupTitle.TLabel", anchor="center").pack(side=tk.TOP, fill=tk.X)
         self.items.append(outer)
         if right:
             self._right = outer
@@ -4886,7 +4886,7 @@ class App:
 
     def _configure_group_style(self):
         """Stile del nome sotto ogni gruppo della barra (stile barra di Word)."""
-        self._style.configure("GroupTitle.TLabel", foreground="#8a8a8a", font=("Segoe UI", 7))
+        self._style.configure("GroupTitle.TLabel", foreground="#6f6f6f", font=("Segoe UI", 9, "bold"))
 
     def _build_main_bar(self):
         bar = ToolBar(self.root, "main", self._on_grip)
